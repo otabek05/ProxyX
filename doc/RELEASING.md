@@ -11,7 +11,9 @@ version, e.g. `0.1.5`. The running binary reports it via `proxyx version`
 ## How a release happens
 
 1. Open a PR that bumps `VERSION` (e.g. `0.1.5` → `0.1.6`), alongside your
-   changes.
+   changes. In the same PR, update the version pins in
+   [`doc/INSTALL.md`](INSTALL.md) to the new version, or the install
+   instructions will point at an old release.
 2. Merge the PR to `main`.
 3. [`auto-release.yaml`](../.github/workflows/auto-release.yaml) runs on the push
    to `main`. If no tag matches the new `VERSION`, it creates and pushes
