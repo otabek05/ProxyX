@@ -121,6 +121,33 @@ rateLimit:
 
 ---
 
+## 📦 Request Body Size, Hidden Files, Gzip
+
+```yaml
+spec:
+  domain: example.com
+  maxBodySize: 20M          # like nginx client_max_body_size (k, M, G or bytes)
+  blockHiddenFiles: true    # 403 for /.env, /.git/config, /a/.htpasswd ...
+  gzip: true                # compress text responses from backends
+```
+
+* **maxBodySize** — largest request body accepted for this domain. A route can
+  override it with its own `maxBodySize`. If neither sets one, the global
+  `maxBodySize` from `config.yaml` applies, then **1M** (nginx's default).
+  Larger requests get **413**. Bodies are streamed to the backend, not held in
+  memory, so multi-gigabyte uploads are fine.
+* **blockHiddenFiles** — rejects any path with a segment that starts with `.`,
+  except `/.well-known/`. The nginx equivalent is
+  `location ~ /\. { return 403; }`.
+* **gzip** — compresses reverse-proxy responses with a text-like type (HTML,
+  CSS, JS, JSON, XML, SVG) when the client accepts gzip, the backend did not
+  already compress them, and they have a `Content-Length` of at most 1 MB.
+  Streamed responses (SSE, chunked, large downloads) are passed through
+  unchanged. Static files are always served compressed (gzip/brotli) when the
+  client accepts it, regardless of this setting.
+
+---
+
 ## 🧭 Routes
 
 Routes define how requests are processed.
@@ -140,16 +167,38 @@ routes:
 
 * **type**: One of `Static`, `ReverseProxy`, or `Websocket`.
 
+* **maxBodySize** *(optional)*: overrides the domain's `maxBodySize` for this route.
+
+* **headers** *(optional)*: response headers set on every response of the
+  route, like nginx `add_header`:
+
+  ```yaml
+  headers:
+    Cache-Control: "public, max-age=31536000, immutable"
+  ```
+
 
 ### 📁 Static Route
 ```yaml
 type: Static
 static:
   root: /var/www/html      # Filesystem path to serve files from
+  stripPrefix: false       # true = nginx "alias" (see below)
+  listing: false           # true = directory listing (nginx autoindex)
+  spaFallback: true        # false = 404 for missing files
 ```
-* Serves directly from disk.
-* Fastest response, minimal overhead.
+* Serves directly from disk, with range requests, caching and gzip/brotli.
 * Supports recursive path matching using `/**`.
+* **stripPrefix** — by default the full request path is looked up under
+  `root` (`/assets/app.js` → `<root>/assets/app.js`, like nginx `root`). With
+  `stripPrefix: true` the route's prefix is removed first, like nginx `alias`:
+  route `/public/**` with root `/srv/share` serves `/public/a.txt` from
+  `/srv/share/a.txt`.
+* **listing** — directories without an `index.html` show a file list.
+* **spaFallback** — missing files are answered with `<root>/index.html` so
+  single-page-app routes work (nginx `try_files $uri $uri/ /index.html`). Turn
+  it off for asset folders so a missing file is a real 404.
+* A directory requested without a trailing slash is redirected to add one.
 
 ### 🔁 Reverse Proxy Route
 
@@ -164,6 +213,26 @@ reverseProxy:
 * Forwards HTTP requests to backend servers.
 * Round-robin selection among healthy backends.
 * Distributes traffic evenly to multiple services.
+* Request and response bodies are **streamed**: Server-Sent Events reach the
+  client as each event arrives, and big uploads/downloads are not buffered.
+* Sends `X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Host` and
+  `X-Forwarded-Proto` to the backend.
+
+Optional settings:
+
+```yaml
+reverseProxy:
+  servers:
+    - url: http://127.0.0.1:8080
+  timeout: 900s          # default 60s — nginx proxy_read_timeout / proxy_send_timeout
+  connectTimeout: 10s    # default 10s — nginx proxy_connect_timeout
+  preserveHost: true     # send the client's Host header (nginx: proxy_set_header Host $host)
+```
+
+* **timeout** is an *idle* timeout: the request fails with **504** only if the
+  backend sends nothing for that long. A stream that keeps sending data can
+  run longer than the timeout.
+* Without **preserveHost**, the backend receives its own `host:port` as Host.
 
 ---
 
@@ -175,6 +244,8 @@ websocket:
 ```
 
 * Proxies WebSocket connections with full duplex streaming.
+* A domain can have several WebSocket routes, each with its own backend.
+* The request path is forwarded as-is (`/mqtt` → `ws://backend/mqtt`).
 * Supports real-time applications like chat or dashboards.
 * Bridges TCP streams between client and backend.
 
@@ -186,7 +257,9 @@ path: /**        # Matches all paths
 path: /api/**    # Matches only /api/*
 ```
 
-* Routes are evaluated in order from top to bottom.
+* The route with the **longest** `path` is tried first, so `/api/v1/events/**`
+  wins over `/api/v1/**`, which wins over `/**` (like nginx `^~` prefixes).
+* `path: /mqtt/**` also matches `/mqtt` itself.
 * WebSocket routes must explicitly use `type: Websocket`.
 * /** wildcard matches all sub-paths.
 
@@ -210,6 +283,9 @@ proxyx config example --global
 rateLimit:
   requests: 1200
   windowSeconds: 1
+
+# Default request body limit for domains/routes that set none (default 1M).
+maxBodySize: 10M
 
 # Global IP whitelist.
 whitelist:

@@ -17,9 +17,15 @@ import (
 // confDir is where server configurations live (shared with the CLI).
 const confDir = "/etc/proxyx/conf.d"
 
+// requestPrefetchSize is how much of a request body fasthttp reads before the
+// handler runs. It is not a limit: with StreamRequestBody the rest is streamed,
+// and each route's maxBodySize is enforced in handleRequest / limitedBody.
+const requestPrefetchSize = 1 << 20
+
 type ProxyServer struct {
-	router      atomic.Value // fasthttp.RequestHandler, swapped on reload
-	configCount atomic.Int32 // number of loaded server configs
+	router      atomic.Value  // fasthttp.RequestHandler, swapped on reload
+	routerStop  chan struct{} // closed when the current router is replaced; guarded by reloadMu
+	configCount atomic.Int32  // number of loaded server configs
 	proxyConfig *common.ProxyConfig
 	config      []common.ServerConfig // guarded by reloadMu
 	whitelist   *Whitelist
@@ -31,8 +37,7 @@ type ProxyServer struct {
 
 	reloadMu  sync.Mutex
 	certCache sync.Map
-	proxies   sync.Map
-	wsProxies sync.Map
+	proxies   sync.Map // upstream connection pools, keyed by backend+timeouts
 }
 
 func NewServer(config []common.ServerConfig, proxyConfig *common.ProxyConfig) *ProxyServer {
@@ -43,7 +48,6 @@ func NewServer(config []common.ServerConfig, proxyConfig *common.ProxyConfig) *P
 	}
 
 	p.configureProxy()
-	p.configureWSProxy()
 	return p
 }
 
@@ -84,7 +88,8 @@ func (p *ProxyServer) Start() error {
 		IdleTimeout:        p.proxyConfig.HTTPS.IdleTimeout,
 		ReadBufferSize:     32 * 1024,
 		WriteBufferSize:    32 * 1024,
-		MaxRequestBodySize: 1 * 1024 * 1024,
+		MaxRequestBodySize: requestPrefetchSize,
+		StreamRequestBody:  true, // bodies are streamed; per-route limits apply
 
 		DisableHeaderNamesNormalizing: true,
 		DisableKeepalive:              false,
@@ -139,16 +144,20 @@ func (p *ProxyServer) Reload() error {
 	if err != nil {
 		return err
 	}
-	handler, err := p.buildRouter(cfgs)
+	handler, stop, err := p.buildRouter(cfgs)
 	if err != nil {
 		return err
 	}
 	if err := p.loadCertsFor(cfgs); err != nil {
+		close(stop)
 		return err
 	}
 	p.config = cfgs
-	p.configureWSProxy()
 	p.router.Store(handler)
+	if p.routerStop != nil {
+		close(p.routerStop)
+	}
+	p.routerStop = stop
 	p.configCount.Store(int32(len(cfgs)))
 	log.Printf("configuration reloaded: %d server(s)", len(cfgs))
 	return nil
@@ -212,8 +221,11 @@ func (p *ProxyServer) runHTTP() {
 		IdleTimeout:        p.proxyConfig.HTTP.IdleTimeout,
 		ReadBufferSize:     32 * 1024,
 		WriteBufferSize:    32 * 1024,
-		MaxRequestBodySize: 1024 * 1024,
-		Concurrency:        0,
+		MaxRequestBodySize: requestPrefetchSize,
+		StreamRequestBody:  true, // bodies are streamed; per-route limits apply
+
+		DisablePreParseMultipartForm: true,
+		Concurrency:                  0,
 	}
 
 	log.Fatal(server.ListenAndServe(":80"))

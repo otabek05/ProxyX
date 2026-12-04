@@ -89,10 +89,18 @@ func Validate(srv *common.ServerConfig) error {
 		if !route.Type.IsValid() {
 			return fmt.Errorf("server '%s' route '%s' has invalid type '%s'", srv.Spec.Domain, route.Path, route.Type)
 		}
+		for k, v := range route.Headers {
+			if strings.TrimSpace(k) == "" || strings.ContainsAny(k, " :\r\n") || strings.ContainsAny(v, "\r\n") {
+				return fmt.Errorf("server '%s' route '%s' has invalid header %q", srv.Spec.Domain, route.Path, k)
+			}
+		}
 		switch route.Type {
 		case common.RouteReverseProxy:
 			if route.ReverseProxy == nil || len(route.ReverseProxy.Servers) == 0 {
 				return fmt.Errorf("server '%s' route '%s' of type 'ReverseProxy' has no backends", srv.Spec.Domain, route.Path)
+			}
+			if route.ReverseProxy.Timeout < 0 || route.ReverseProxy.ConnectTimeout < 0 {
+				return fmt.Errorf("server '%s' route '%s': timeouts must not be negative", srv.Spec.Domain, route.Path)
 			}
 		case common.RouteStatic:
 			if route.Static == nil || route.Static.Root == "" {
