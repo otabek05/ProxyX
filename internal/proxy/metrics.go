@@ -11,10 +11,18 @@ type Metrics struct {
 
 // countTraffic adds one request's byte totals to the cumulative counters. The
 // sizes are approximate — request/response header bytes plus any in-memory
-// body — which is accurate enough for a live traffic meter.
+// body — which is accurate enough for a live traffic meter. Streamed bodies
+// are not touched here (reading them would buffer the whole stream); the
+// reverse proxy counts their bytes as they flow (see limitedBody/upstreamBody).
 func (p *ProxyServer) countTraffic(ctx *fasthttp.RequestCtx) {
-	in := int64(len(ctx.Request.Header.Header())) + int64(len(ctx.Request.Body()))
-	out := int64(len(ctx.Response.Header.Header())) + int64(len(ctx.Response.Body()))
+	in := int64(len(ctx.Request.Header.Header()))
+	if ctx.RequestBodyStream() == nil {
+		in += int64(len(ctx.Request.Body()))
+	}
+	out := int64(len(ctx.Response.Header.Header()))
+	if !ctx.IsBodyStream() {
+		out += int64(len(ctx.Response.Body()))
+	}
 	p.bytesIn.Add(in)
 	p.bytesOut.Add(out)
 	p.requests.Add(1)

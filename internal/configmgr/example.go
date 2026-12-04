@@ -23,6 +23,13 @@ spec:
     requests: 100
     windowSeconds: 1
 
+  # Optional: largest accepted request body (default: global maxBodySize, else 1M).
+  maxBodySize: 20M
+  # Optional: 403 for hidden paths such as /.env or /.git/ (except /.well-known/).
+  blockHiddenFiles: true
+  # Optional: gzip text responses from backends.
+  gzip: true
+
   routes:
     # Reverse proxy (round-robin load balancing across servers)
     - name: api
@@ -32,6 +39,8 @@ spec:
         servers:
           - url: http://127.0.0.1:8080
           - url: http://127.0.0.1:8081
+        timeout: 60s          # idle timeout talking to the backend (default 60s)
+        preserveHost: true    # forward the client's Host header
 
     # Static file serving
     - name: assets
@@ -39,6 +48,18 @@ spec:
       type: Static
       static:
         root: /var/www/example.com
+        spaFallback: false    # missing file -> 404 instead of index.html
+      headers:
+        Cache-Control: "public, max-age=31536000, immutable"
+
+    # Shared folder at a sub-path with a file list (nginx alias + autoindex)
+    - name: files
+      path: /files/**
+      type: Static
+      static:
+        root: /srv/share
+        stripPrefix: true     # /files/a.txt -> /srv/share/a.txt
+        listing: true
 
     # WebSocket passthrough
     - name: realtime
@@ -71,6 +92,9 @@ healthCheck:
   interval: 10s
 certbot:
   email: you@example.com
+
+# Default request body limit for any domain/route that sets none (default 1M).
+maxBodySize: 10M
 
 # Default rate limit for any domain whose own spec sets no rateLimit.
 rateLimit:

@@ -1,51 +1,21 @@
 package proxy
 
 import (
-	"log"
-
 	wsProxy "github.com/yeqown/fasthttp-reverse-proxy/v2"
 
 	"github.com/valyala/fasthttp"
 )
 
-func (p *ProxyServer) configureWSProxy() {
-	for _, c := range p.config {
-		for _, r := range c.Spec.Routes {
-			domain := c.Spec.Domain
-
-			if r.Websocket == nil {
-				continue
-			}
-
-			if _, exists := p.wsProxies.Load(domain); exists {
-				continue
-			}
-
-			customProxy, err := newWsProxyInstance(r.Websocket.URL)
-			if err != nil {
-				log.Printf("WebSocket proxy setup failed for %s: %v", domain, err)
-				continue
-			}
-
-			p.wsProxies.Store(domain, customProxy)
-			log.Println("WebSocket proxy enabled for:", domain)
-
-		}
-	}
-}
-
-func (p *ProxyServer) websocketProxyHandler(ctx *fasthttp.RequestCtx) {
-
-	wsServerAny, ok := p.wsProxies.Load(string(ctx.Host()))
-	if !ok {
+// websocketProxyHandler forwards a WebSocket upgrade to the route's backend.
+// Each Websocket route owns its proxy, so one domain can have several
+// WebSocket routes pointing at different backends.
+func websocketProxyHandler(ctx *fasthttp.RequestCtx, matched *routeInfo) {
+	if matched.wsProxy == nil {
 		ServeError(ctx)
 		return
 	}
-
-	ws := wsServerAny.(*wsProxy.WSReverseProxy)
-
 	ctx.Request.Header.Set(wsProxy.DefaultOverrideHeader, string(ctx.Path()))
-	ws.ServeHTTP(ctx)
+	matched.wsProxy.ServeHTTP(ctx)
 }
 
 func newWsProxyInstance(serverURL string) (*wsProxy.WSReverseProxy, error) {

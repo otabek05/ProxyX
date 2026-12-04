@@ -19,6 +19,10 @@ type ProxyConfig struct {
 	// WebPanel is the localhost-only browser config panel that runs alongside
 	// the proxy service.
 	WebPanel *WebPanelConfig `yaml:"webPanel"`
+
+	// MaxBodySize is the default request body limit for domains and routes
+	// that set none (e.g. 10M). Unset means 1M, nginx's default.
+	MaxBodySize ByteSize `yaml:"maxBodySize,omitempty"`
 }
 
 // WebPanelConfig configures the browser config panel that runs inside the proxy
